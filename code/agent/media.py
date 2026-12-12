@@ -1,5 +1,6 @@
 """Creative inspection: ad copy plus vision descriptions of images and video frames."""
 from __future__ import annotations
+import os
 
 import base64
 import re
@@ -45,7 +46,7 @@ def describe(frames: list[tuple[str, bytes]]) -> dict[str, str]:
     for label, jpg in frames:
         content.append({"type": "text", "text": f"{label}:"})
         content.append({"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(jpg).decode()}})
-    text = llm.chat([{"role": "user", "content": content}], model=llm.VISION_MODEL(), max_tokens=500)["content"] or ""
+    text = llm.chat([{"role": "user", "content": content}], model=llm.VISION_MODEL(), max_tokens=500, base_url=os.environ.get("VISION_BASE_URL", "http://localhost:11434/v1") or None)["content"] or ""
     out = {}
     for label, _ in frames:
         m = re.search(rf"^\W*{re.escape(label)}\W*:\s*(.+)$", text, re.M)
@@ -77,7 +78,8 @@ def inspect_creative(store: Store, ad_id: str, boundaries_ms: list[int] | None =
             dur = duration_s(path)
             ts = frame_times(dur, boundaries_ms)
             labels = [f"t={mmss(t)}" for t in ts]
-            desc = describe([(l, frame_jpeg(path, t)) for l, t in zip(labels, ts)])
+            # one frame per call: small local VLMs drop multi-image label formats
+            desc = {l: describe([(l, frame_jpeg(path, t))])[l] for l, t in zip(labels, ts)}
             out["media"], out["duration_s"] = "video", round(dur, 1)
             out["frames"] = [{"t": l[2:], "desc": desc.get(l, "")} for l in labels]
     except (llm.LLMError, subprocess.SubprocessError, OSError) as e:

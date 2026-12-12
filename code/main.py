@@ -20,6 +20,7 @@ PRICES = {  # USD per 1M tokens (input, output), Groq list prices
     "openai/gpt-oss-120b": (0.15, 0.60),
     "openai/gpt-oss-20b": (0.075, 0.30),
     "qwen/qwen3.8-27b": (0.29, 0.59),
+    "qwen3.5:4b": (0.0, 0.0),  # local Ollama
 }
 
 

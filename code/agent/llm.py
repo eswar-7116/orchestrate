@@ -28,7 +28,7 @@ def load_env():
 
 load_env()
 MODEL = lambda: os.environ.get("LLM_MODEL", "openai/gpt-oss-120b")
-VISION_MODEL = lambda: os.environ.get("VISION_MODEL", "qwen/qwen3.8-27b")
+VISION_MODEL = lambda: os.environ.get("VISION_MODEL", "qwen3.5:4b")
 BASE_URL = lambda: os.environ.get("OPENAI_BASE_URL", "https://api.groq.com/openai/v1").rstrip("/")
 
 
@@ -58,8 +58,28 @@ def available() -> bool:
     return bool(os.environ.get("OPENAI_API_KEY"))
 
 
+LOCAL_LOCK = threading.Lock()
+
+
+def _local(body: dict, base_url: str, path, model: str) -> dict:
+    # local OpenAI-compatible server (Ollama): one call at a time to protect system memory
+    body = body | {"reasoning_effort": "none"}
+    req = urllib.request.Request(f"{base_url.rstrip('/')}/chat/completions", json.dumps(body).encode(), {"Content-Type": "application/json"})
+    with LOCAL_LOCK:
+        try:
+            with urllib.request.urlopen(req, timeout=600) as resp:
+                data = json.load(resp)
+        except (urllib.error.URLError, TimeoutError) as e:
+            raise LLMError(f"local model: {e}") from e
+    msg, usage = data["choices"][0]["message"], data.get("usage", {})
+    CACHE_DIR.mkdir(exist_ok=True)
+    path.write_text(json.dumps({"message": msg, "usage": usage}))
+    USAGE.add(model, usage, False)
+    return msg
+
+
 def chat(messages: list[dict], model: str | None = None, tools: list[dict] | None = None,
-         json_mode: bool = False, max_tokens: int = 2500, retries: int = 30) -> dict:
+         json_mode: bool = False, max_tokens: int = 2500, retries: int = 30, base_url: str | None = None) -> dict:
     """Return the assistant message dict; identical requests are served from disk."""
     model = model or MODEL()
     body = {"model": model, "messages": messages, "temperature": 0, "max_tokens": max_tokens}
@@ -75,6 +95,8 @@ def chat(messages: list[dict], model: str | None = None, tools: list[dict] | Non
         hit = json.loads(path.read_text())
         USAGE.add(model, hit["usage"], True)
         return hit["message"]
+    if base_url:
+        return _local(body, base_url, path, model)
     if not available():
         raise LLMError("OPENAI_API_KEY is not set")
     # on rate limits rotate across models with separate quotas (LLM_FALLBACKS)
