@@ -59,7 +59,7 @@ def available() -> bool:
 
 
 def chat(messages: list[dict], model: str | None = None, tools: list[dict] | None = None,
-         json_mode: bool = False, max_tokens: int = 2500, retries: int = 12) -> dict:
+         json_mode: bool = False, max_tokens: int = 2500, retries: int = 30) -> dict:
     """Return the assistant message dict; identical requests are served from disk."""
     model = model or MODEL()
     body = {"model": model, "messages": messages, "temperature": 0, "max_tokens": max_tokens}
@@ -77,11 +77,14 @@ def chat(messages: list[dict], model: str | None = None, tools: list[dict] | Non
         return hit["message"]
     if not available():
         raise LLMError("OPENAI_API_KEY is not set")
-    req = urllib.request.Request(
-        f"{BASE_URL()}/chat/completions", json.dumps(body).encode(),
-        {"Content-Type": "application/json", "User-Agent": "orchestrate-agent/1.0", "Authorization": f"Bearer {os.environ['OPENAI_API_KEY']}"},
-    )
+    # on rate limits rotate across models with separate quotas (LLM_FALLBACKS)
+    models = [model] + [m for m in os.environ.get("LLM_FALLBACKS", "openai/gpt-oss-20b").split(",") if m and m != model]
     for attempt in range(retries):
+        used = models[attempt % len(models)] if attempt else model
+        req = urllib.request.Request(
+            f"{BASE_URL()}/chat/completions", json.dumps(body | {"model": used}).encode(),
+            {"Content-Type": "application/json", "User-Agent": "orchestrate-agent/1.0", "Authorization": f"Bearer {os.environ['OPENAI_API_KEY']}"},
+        )
         try:
             with urllib.request.urlopen(req, timeout=120) as resp:
                 data = json.load(resp)
@@ -91,13 +94,14 @@ def chat(messages: list[dict], model: str | None = None, tools: list[dict] | Non
                 raise LLMError(f"HTTP {e.code}") from e
             hint = re.search(r"try again in ([\d.]+)(m?)s", e.read().decode("utf-8", "replace") if e.code == 429 else "")
             wait = float(e.headers.get("retry-after") or 0) or (float(hint[1]) / (1000 if hint[2] else 1) + 1 if hint else 2 ** min(attempt, 5))
+            wait = wait / len(models) if e.code == 429 else wait
         except (urllib.error.URLError, TimeoutError) as e:
             if attempt == retries - 1:
                 raise LLMError(str(e)) from e
-            wait = 2 ** attempt
+            wait = 2 ** min(attempt, 5)
         time.sleep(min(wait, 60))
     msg, usage = data["choices"][0]["message"], data.get("usage", {})
     CACHE_DIR.mkdir(exist_ok=True)
     path.write_text(json.dumps({"message": msg, "usage": usage}))
-    USAGE.add(model, usage, False)
+    USAGE.add(used, usage, False)
     return msg

@@ -217,6 +217,8 @@ def clean_comparisons(case: Case, items) -> list[dict]:
         if r["status"] == "analyzed":
             if not r.get("finding") or not id_exists(case, str(r.get("comparison_id"))):
                 continue
+            # arm ids come from the recorded test, not the model's labels
+            r["arms"] = [a["arm_id"] for a in case.store.q("SELECT DISTINCT arm_id FROM ab_tests WHERE comparison_id=? ORDER BY arm_id", r["comparison_id"])]
         else:
             r["comparison_id"] = None
         q = case.req["question"]
