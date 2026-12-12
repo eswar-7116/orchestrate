@@ -17,7 +17,7 @@ ollama pull qwen3.5:4b         # local VLM + evaluator judge
 python3 code/main.py                                   # 500 scored requests -> ./output.csv, traces, usage report
 python3 code/main.py --input dataset/sample_marketing_requests.csv --output /tmp/sample.csv
 python3 code/main.py --offline                         # deterministic baseline only, no LLM
-python3 code/main.py --no-vlm                          # skip creative inspection
+python3 code/main.py --vlm                             # add local vision inspection (off by default)
 python3 code/main.py --mode loop                       # multi-turn tool-calling loop instead of single pass
 
 python3 code/evaluation/main.py --requests dataset/marketing_requests.csv --output output.csv \
