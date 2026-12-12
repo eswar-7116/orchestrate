@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import csv
 import sqlite3
+import threading
 from functools import lru_cache
 from pathlib import Path
 
@@ -18,12 +19,14 @@ class Store:
         self.dataset = Path(dataset)
         self.con = sqlite3.connect(":memory:", check_same_thread=False)
         self.con.row_factory = sqlite3.Row
+        self.lock = threading.Lock()
         for name in DBS:
             self.con.execute(f"ATTACH DATABASE ? AS {name}", (str(self.dataset / f"{name}.sqlite"),))
 
     # basics
     def q(self, sql: str, *args) -> list[dict]:
-        return [dict(r) for r in self.con.execute(sql, args).fetchall()]
+        with self.lock:
+            return [dict(r) for r in self.con.execute(sql, args).fetchall()]
 
     def requests(self, filename: str) -> list[dict]:
         with open(self.dataset / filename, newline="", encoding="utf-8") as fh:
