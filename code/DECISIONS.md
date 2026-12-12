@@ -19,3 +19,6 @@
 - **Free-text intent:** questions asking unusual deliverables may be missed by the "asks" checklist; fix with a classifier pass and per-ask validators.
 - **Creative claims:** without vision, visual claims rely on copy and segment metadata; a stronger VLM with timestamp-grounded checks would help.
 - **Rules drift:** greedy fill assumes linear cost per outcome; diminishing returns would need a curve-aware optimizer.
+
+## Full run (500 requests)
+Groq's free tier caps each model at 200k tokens/day; the run needs ~2.5M. The client now detects the daily-quota 429 and falls back to the deterministic baseline instead of retrying for hours. Result: 500/500 rows, 48 LLM-assisted, 452 baseline; evaluator 48 PASS, 452 WARN (fallback), 0 FAIL, every rule check 100%. Rerunning with a paid key upgrades the 452 without code changes (cached answers reused).
