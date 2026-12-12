@@ -211,12 +211,14 @@ def check_trace(traces: Path | None, case_id: str, res: Result):
     if not f.exists():
         return res.add("trace", "warn", "no trace file")
     try:
-        text = json.dumps(json.load(open(f, encoding="utf-8"))).lower()
+        t = json.load(open(f, encoding="utf-8"))
     except ValueError:
         return res.add("trace", "fail", "trace not valid JSON")
-    miss = [k for k, ks in (("brief", ("brief",)), ("candidate retrieval", ("candidate", "delivery", "report")))
-            if not any(w in text for w in ks)]
-    gate(res, "trace", [f"trace lacks {m}" for m in miss])
+    # retrieval tools recorded by the agent: prefetch keys (compact) or tool names (loop)
+    got = {k for st in t.get("steps", []) for k in ([st.get("tool")] + (st.get("result") if st.get("tool") == "prefetch" else []))}
+    need = [("brief", {"brief", "get_brief"}), ("candidate metrics", {"metrics", "get_candidates"})]
+    miss = [n for n, ks in need if not got & ks]
+    gate(res, "trace", [f"trace lacks {m}" for m in miss], [f"agent note: {t['note']}"] if t.get("note") else [])
 
 
 # ---------- reasoning ----------
@@ -352,11 +354,10 @@ def check_expected(p: dict, exp: dict | None, res: Result):
 
 # ---------- judge ----------
 def judge(ctx: Ctx, row: dict, p: dict) -> tuple[str, str]:
-    key = os.environ.get("OPENAI_API_KEY") or os.environ.get("GROQ_API_KEY")
-    if not key:
-        return "na", "no API key"
-    base = os.environ.get("OPENAI_BASE_URL", "https://api.groq.com/openai/v1").rstrip("/")
-    model = os.environ.get("LLM_MODEL", "llama-3.3-70b-versatile")
+    # local judge by default: a different model from the agent, no Groq quota
+    key = os.environ.get("JUDGE_API_KEY", "ollama")
+    base = os.environ.get("JUDGE_BASE_URL", "http://localhost:11434/v1").rstrip("/")
+    model = os.environ.get("JUDGE_MODEL", "qwen3.5:4b")
     facts = [{k: c[k] for k in ("ad_id", "scope_id", "region", "audience", "cost_per_outcome", "primary_value",
                                 "primary_status", "secondary_value", "secondary_status", "meets_limit", "eligible")}
              for c in ctx.table["candidates"]][:30]
@@ -368,7 +369,7 @@ def judge(ctx: Ctx, row: dict, p: dict) -> tuple[str, str]:
         f"QUESTION: {row['question']}\nEVIDENCE: {json.dumps(facts)}\nPLAN: rationale={row['rationale']}\n"
         f"creative={row['creative_recommendations_json']}\ncomparisons={row['comparisons_json']}\n"
         f"allocations={row['allocations_json']}")
-    body = json.dumps({"model": model, "temperature": 0, "messages": [{"role": "user", "content": prompt}]}).encode()
+    body = json.dumps({"model": model, "temperature": 0, "messages": [{"role": "user", "content": prompt}], "reasoning_effort": "none", "response_format": {"type": "json_object"}}).encode()
     for attempt in range(4):
         req = urllib.request.Request(f"{base}/chat/completions", body,
                                      {"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
@@ -436,7 +437,7 @@ def main():
 
     results = [run(r) for r in reqs]  # sqlite is single-threaded; only judge calls run in parallel
     jobs = [r for r in results if r.job]
-    with ThreadPoolExecutor(8) as ex:
+    with ThreadPoolExecutor(int(os.environ.get("JUDGE_WORKERS", 1))) as ex:
         for r, (st, note) in zip(jobs, ex.map(lambda r: judge(*r.job), jobs)):
             r.add("judge", st, note)
 
