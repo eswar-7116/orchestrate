@@ -52,6 +52,8 @@ def main():
     ap.add_argument("--limit", type=int)
     ap.add_argument("--cases", help="comma-separated case ids")
     ap.add_argument("--workers", type=int, default=4)
+    ap.add_argument("--mode", choices=["compact", "loop"], default="compact")
+    ap.add_argument("--no-vlm", action="store_true", help="disable creative inspection by the vision model")
     ap.add_argument("--offline", action="store_true", help="skip LLM calls and write the baseline allocation")
     a = ap.parse_args()
 
@@ -71,7 +73,7 @@ def main():
     t0 = time.time()
 
     def work(req):
-        row, trace = run_case(store, req, offline)
+        row, trace = run_case(store, req, offline, a.mode, not a.no_vlm)
         (traces / f"{req['case_id']}.json").write_text(json.dumps(trace, ensure_ascii=False, indent=1), encoding="utf-8")
         return row
 

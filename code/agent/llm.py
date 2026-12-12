@@ -68,7 +68,7 @@ def chat(messages: list[dict], model: str | None = None, tools: list[dict] | Non
     if json_mode:
         body["response_format"] = {"type": "json_object"}
     if model.startswith("openai/gpt-oss"):
-        body["reasoning_effort"] = "low"
+        body["reasoning_effort"] = os.environ.get("REASONING_EFFORT", "medium")
     key = hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
     path = CACHE_DIR / f"{key}.json"
     if path.exists():

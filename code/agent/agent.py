@@ -6,7 +6,7 @@ import re
 
 from . import llm, media
 from .metrics import allocate, fundable
-from .prompts import SYSTEM, TOOLS
+from .prompts import SYSTEM, SYSTEM_COMPACT, TOOLS
 from .store import Store
 
 MAX_STEPS = 8
@@ -184,6 +184,10 @@ def id_exists(case: Case, sid: str) -> bool:
     return False
 
 
+def mmss(ms: int) -> str:
+    return f"{ms // 60000:02d}:{ms // 1000 % 60:02d}"
+
+
 def clean_creatives(case: Case, items) -> list[dict]:
     out = []
     for r in items if isinstance(items, list) else []:
@@ -195,6 +199,10 @@ def clean_creatives(case: Case, items) -> list[dict]:
         r = {k: v for k, v in r.items() if isinstance(v, (str, int, float, type(None)))}
         if r.get("source_id") and not id_exists(case, str(r["source_id"])):
             r.pop("source_id")
+        if str(r.get("source_id", "")).startswith("video-segment"):
+            # exact segment bounds from the record, not the model's paraphrase
+            seg = case.store.q("SELECT segment_start_ms a, segment_end_ms b FROM video_segment_metrics WHERE segment_report_id=?", r["source_id"])[0]
+            r["reference"] = f"{mmss(seg['a'])}–{mmss(seg['b'])}"
         out.append({"ad_variant_id": ad, **{k: v for k, v in r.items() if k != "ad_variant_id"}})
     return out
 
@@ -322,12 +330,54 @@ def converse(case: Case, trace: list) -> dict | None:
     return None
 
 
-def run_case(store: Store, req: dict, offline: bool = False) -> tuple[dict, dict]:
+def compact_context(case: Case) -> dict:
+    # pre-fetch every retrieval tool once so one LLM call sees all evidence
+    req, cands = case.req, case.get_candidates()
+    ads = {c["ad_id"] for c in case.table["candidates"] if c["ad_source"] == "campaign"}
+    ctx = {"request": {k: req[k] for k in req if req[k] not in (None, "")},
+           "brief": case.get_brief()[:1500], "metrics": cands, "baseline_plan": case.plan_allocation(),
+           "limits": [l for l in case.get_limits() if not l["future"] or len(l["reason"]) > 60],
+           "ads": {a: {k: (case.store.ad(a) or {}).get(k) for k in ("ad_copy", "cta", "media_path")} for a in sorted(ads)}}
+    for k, fn in (("ab_tests", case.get_ab_tests), ("video_segments", case.get_video_segments)):
+        if v := fn():
+            ctx[k] = v
+    if any(w in req["question"].lower() for w in ("peer", "competitor", "benchmark", "borrow")) or not ads:
+        ctx["peer_ads"] = case.get_peer_ads()
+    return ctx
+
+
+CREATIVE_Q = re.compile(r"opening|image|video|timestamp|copy|still|visual|scene|frame|language|creative|headline|wording|sentence|shot|render|slot", re.I)
+
+
+def converse_compact(case: Case, trace: list, vlm: bool = True) -> dict | None:
+    """One JSON call; a second call only when the model asks to inspect creatives."""
+    ctx = compact_context(case)
+    trace.append({"step": 0, "tool": "prefetch", "result": list(ctx)})
+    msgs = [{"role": "system", "content": SYSTEM_COMPACT}, {"role": "user", "content": dumps(ctx)}]
+    final = parse_json(llm.chat(msgs, json_mode=True).get("content"))
+    trace.append({"step": 1, "content": final})
+    want = [a for a in (final or {}).get("inspect") or [] if isinstance(a, str) and a in ctx["ads"]]
+    if CREATIVE_Q.search(case.req["question"]):
+        # creative-dependent questions always get the ads they name or the funded ads inspected
+        named = [a for a in ctx["ads"] if re.search(rf"\b{a}\b", case.req["question"])]
+        want += named or [a["ad_variant_id"] for a in case.baseline["allocations"]]
+    want = list(dict.fromkeys(want))[:3]
+    if vlm and want:
+        seen = {a: case.inspect_creative(a) for a in want}
+        trace.append({"step": 2, "tool": "inspect_creative", "result": seen})
+        msgs += [{"role": "assistant", "content": dumps(final)},
+                 {"role": "user", "content": "Creative inspection:" + dumps(seen) + "\nReturn the final JSON object (inspect: [])."}]
+        final = parse_json(llm.chat(msgs, json_mode=True).get("content")) or final
+        trace.append({"step": 3, "content": final})
+    return final
+
+
+def run_case(store: Store, req: dict, offline: bool = False, mode: str = "compact", vlm: bool = True) -> tuple[dict, dict]:
     case, trace, note = Case(store, req), [], ""
     plan, final = {"exclude": [], "min_outcomes": 0, "scope_ids": None}, None
     if not offline:
         try:
-            final = converse(case, trace)
+            final = converse(case, trace) if mode == "loop" else converse_compact(case, trace, vlm)
         except llm.LLMError as e:
             note = f"llm error: {e}"
         if final is None and not note:
@@ -351,4 +401,4 @@ def run_case(store: Store, req: dict, offline: bool = False) -> tuple[dict, dict
         "evidence_refs_json": dumps(evidence_refs(case, funded, (final or {}).get("cited") or [], comparisons)),
         "rationale": rationale or template_rationale(case, alloc),
     }
-    return row, {"case_id": req["case_id"], "offline": offline, "note": note, "plan": plan, "steps": trace}
+    return row, {"case_id": req["case_id"], "offline": offline, "mode": mode, "vlm": vlm, "note": note, "plan": plan, "steps": trace}
