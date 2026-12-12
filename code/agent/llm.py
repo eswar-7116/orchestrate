@@ -11,6 +11,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+EXHAUSTED: set[str] = set()  # models out of daily quota (TPD)
 CACHE_DIR = Path(__file__).resolve().parents[1] / ".cache"
 
 
@@ -102,7 +103,10 @@ def chat(messages: list[dict], model: str | None = None, tools: list[dict] | Non
     # on rate limits rotate across models with separate quotas (LLM_FALLBACKS)
     models = [model] + [m for m in os.environ.get("LLM_FALLBACKS", "openai/gpt-oss-20b").split(",") if m and m != model]
     for attempt in range(retries):
-        used = models[attempt % len(models)] if attempt else model
+        live = [m for m in models if m not in EXHAUSTED]
+        if not live:
+            raise LLMError("daily token quota exhausted")
+        used = live[attempt % len(live)]
         req = urllib.request.Request(
             f"{BASE_URL()}/chat/completions", json.dumps(body | {"model": used}).encode(),
             {"Content-Type": "application/json", "User-Agent": "orchestrate-agent/1.0", "Authorization": f"Bearer {os.environ['OPENAI_API_KEY']}"},
@@ -114,9 +118,13 @@ def chat(messages: list[dict], model: str | None = None, tools: list[dict] | Non
         except urllib.error.HTTPError as e:
             if e.code not in (429, 500, 502, 503, 504) or attempt == retries - 1:
                 raise LLMError(f"HTTP {e.code}") from e
-            hint = re.search(r"try again in ([\d.]+)(m?)s", e.read().decode("utf-8", "replace") if e.code == 429 else "")
+            err = e.read().decode("utf-8", "replace") if e.code == 429 else ""
+            if "tokens per day" in err:
+                EXHAUSTED.add(used)
+                continue
+            hint = re.search(r"try again in ([\d.]+)(m?)s", err)
             wait = float(e.headers.get("retry-after") or 0) or (float(hint[1]) / (1000 if hint[2] else 1) + 1 if hint else 2 ** min(attempt, 5))
-            wait = wait / len(models) if e.code == 429 else wait
+            wait = wait / len(live) if e.code == 429 else wait
         except (urllib.error.URLError, TimeoutError) as e:
             if attempt == retries - 1:
                 raise LLMError(str(e)) from e
